@@ -20,8 +20,8 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const axios = require('axios');
-const extract = require('extract-zip');
 const tar = require('tar');
+const yauzl = require('yauzl');
 const allExpectedChecksums = require('./checksums.json');
 const TEST_SERVER_VERSION = 'v0.2.9';
 
@@ -121,11 +121,42 @@ async function downloadBinaryArchive(downloadUrl, archivePath, version, archiveN
     }
 }
 
+// Writes one entry of a zip archive to destPath. yauzl 3 rejects an entry whose
+// data doesn't match its recorded size.
+function extractZipEntry(archivePath, entryName, destPath) {
+    return new Promise((resolve, reject) => {
+        yauzl.open(archivePath, { lazyEntries: true }, (err, zipfile) => {
+            if (err) return reject(err);
+            let found = false;
+            zipfile.on('error', reject);
+            zipfile.on('end', () => {
+                if (!found) reject(new Error(`${entryName} not found in ${archivePath}`));
+            });
+            zipfile.on('entry', (entry) => {
+                if (entry.fileName !== entryName) return zipfile.readEntry();
+                found = true;
+                zipfile.openReadStream(entry, (err, readStream) => {
+                    if (err) return reject(err);
+                    const writer = fs.createWriteStream(destPath);
+                    readStream.on('error', reject);
+                    writer.on('error', reject);
+                    writer.on('finish', () => {
+                        zipfile.close();
+                        resolve();
+                    });
+                    readStream.pipe(writer);
+                });
+            });
+            zipfile.readEntry();
+        });
+    });
+}
+
 async function extractBinaryFromArchive(archivePath, archiveExtension, finalBinaryPath) {
     console.log(`Extracting binary from ${archivePath} to ${BIN_DIR}...`);
     try {
         if (archiveExtension === '.zip') {
-            await extract(archivePath, { dir: BIN_DIR });
+            await extractZipEntry(archivePath, path.basename(finalBinaryPath), finalBinaryPath);
         } else if (archiveExtension === '.tar.gz') {
             await tar.x({
                 file: archivePath,
